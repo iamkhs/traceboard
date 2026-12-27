@@ -14,7 +14,30 @@ No Docker, no Grafana, no Loki, no Elasticsearch, and **zero Jackson dependency*
 
 ## Quickstart
 
-Add one dependency to any Spring Boot 3.4+ or 4.x project:
+### Option A: JitPack (Recommended — Zero Auth Setup)
+
+Add JitPack and the starter dependency to any Spring Boot 3.4+ or 4.x `pom.xml`:
+
+```xml
+<repositories>
+    <repository>
+        <id>jitpack.io</id>
+        <url>https://jitpack.io</url>
+    </repository>
+</repositories>
+
+<dependencies>
+    <dependency>
+        <groupId>com.github.iamkhs.traceboard</groupId>
+        <artifactId>traceboard-spring-boot-starter</artifactId>
+        <version>v0.1.0</version>
+    </dependency>
+</dependencies>
+```
+
+### Option B: Local Maven Install
+
+Run `mvn install -DskipTests` in this repo, then add:
 
 ```xml
 <dependency>

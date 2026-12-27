@@ -1,0 +1,4 @@
+jdk:
+  - openjdk21
+install:
+  - mvn -pl traceboard-spring-boot-starter -am install -DskipTests
