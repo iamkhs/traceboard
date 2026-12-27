@@ -1,0 +1,3 @@
+io.github.iamkhs.traceboard.TraceboardAutoConfiguration
+io.github.iamkhs.traceboard.tracing.TraceboardTracingAutoConfiguration
+io.github.iamkhs.traceboard.security.TraceboardSecurityAutoConfiguration

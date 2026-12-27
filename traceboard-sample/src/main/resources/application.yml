@@ -1,0 +1,9 @@
+spring:
+  application:
+    name: traceboard-sample
+
+traceboard:
+  auth:
+    username: traceboard
+    password: demo-pass
+  slow-threshold-ms: 500
