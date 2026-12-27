@@ -66,12 +66,18 @@ class SampleIntegrationTest {
                 .getContentAsString(StandardCharsets.UTF_8);
         String token = new ObjectMapper().readTree(loginBody).path("data").path("token").asText();
 
-        // 4. Summary reports host app name
+        // 4. Summary reports host app name (using dedicated X-Traceboard-Token header)
         mockMvc.perform(get("/traceboard/api/summary")
-                        .header("Authorization", "Bearer " + token))
+                        .header("X-Traceboard-Token", token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("UP"))
                 .andExpect(jsonPath("$.data.appName").value("traceboard-sample"));
+
+        // Backwards-compatible Authorization: Bearer fallback still works
+        mockMvc.perform(get("/traceboard/api/summary")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.status").value("UP"));
 
         // 5. Recent + historical .gz range search + invalid range rejection
         Path dir = Path.of(logDir);
@@ -86,14 +92,14 @@ class SampleIntegrationTest {
         }
 
         mockMvc.perform(get("/traceboard/api/entries")
-                        .header("Authorization", "Bearer " + token))
+                        .header("X-Traceboard-Token", token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.mode").value("recent"));
 
         mockMvc.perform(get("/traceboard/api/entries")
                         .param("from", "2026-12-20T10:55:00Z")
                         .param("to", "2026-12-20T11:05:00Z")
-                        .header("Authorization", "Bearer " + token))
+                        .header("X-Traceboard-Token", token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.mode").value("range"))
                 .andExpect(jsonPath("$.data.totalMatched").value(1))
@@ -103,17 +109,17 @@ class SampleIntegrationTest {
         mockMvc.perform(get("/traceboard/api/entries")
                         .param("from", "2026-12-20T12:00:00Z")
                         .param("to", "2026-12-20T10:00:00Z")
-                        .header("Authorization", "Bearer " + token))
+                        .header("X-Traceboard-Token", token))
                 .andExpect(status().isBadRequest());
 
-        // 6. Logout revokes token immediately
+        // 6. Logout revokes token immediately (via X-Traceboard-Token)
         mockMvc.perform(post("/traceboard/api/auth/logout")
-                        .header("Authorization", "Bearer " + token))
+                        .header("X-Traceboard-Token", token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.loggedOut").value(true));
 
         mockMvc.perform(get("/traceboard/api/summary")
-                        .header("Authorization", "Bearer " + token))
+                        .header("X-Traceboard-Token", token))
                 .andExpect(status().isUnauthorized());
     }
 }

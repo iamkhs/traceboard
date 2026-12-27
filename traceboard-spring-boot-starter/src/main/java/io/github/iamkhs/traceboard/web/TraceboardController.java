@@ -2,6 +2,7 @@ package io.github.iamkhs.traceboard.web;
 
 import io.github.iamkhs.traceboard.TraceboardProperties;
 import io.github.iamkhs.traceboard.json.SimpleJson;
+import io.github.iamkhs.traceboard.security.TraceboardAuthFilter;
 import io.github.iamkhs.traceboard.security.TraceboardTokenService;
 import io.github.iamkhs.traceboard.tracing.TraceboardRequestFilter;
 import jakarta.servlet.http.HttpServletRequest;
@@ -149,9 +150,9 @@ public class TraceboardController {
 
     @PostMapping("/api/auth/logout")
     public ResponseEntity<Map<String, Object>> logout(HttpServletRequest request) {
-        String header = request.getHeader(HttpHeaders.AUTHORIZATION);
-        if (header != null && header.startsWith("Bearer ")) {
-            tokenService.revoke(header.substring(7).trim());
+        String token = TraceboardAuthFilter.extractToken(request);
+        if (!token.isEmpty()) {
+            tokenService.revoke(token);
         }
         return ok(Map.of("loggedOut", true), "Signed out");
     }

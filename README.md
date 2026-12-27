@@ -27,7 +27,7 @@ No Docker, no Grafana, no Loki, no Elasticsearch, and **zero Jackson dependency*
     <dependency>
         <groupId>com.github.iamkhs.traceboard</groupId>
         <artifactId>traceboard-spring-boot-starter</artifactId>
-        <version>v0.1.0</version>
+        <version>v0.1.1</version>
     </dependency>
 </dependencies>
 ```
@@ -41,7 +41,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'com.github.iamkhs.traceboard:traceboard-spring-boot-starter:v0.1.0'
+    implementation 'com.github.iamkhs.traceboard:traceboard-spring-boot-starter:v0.1.1'
 }
 ```
 
