@@ -7,6 +7,8 @@ Zero-overhead, plug-and-play developer log viewer, JVM/HikariCP health monitor, 
 
 No Docker, no Grafana, no Loki, no Elasticsearch, and **zero Jackson dependency** inside the starter — one JAR drops cleanly into both Spring Boot 3.x (Jackson 2) and Spring Boot 4.x (Jackson 3) projects.
 
+![Traceboard Slow Request and N+1 SQL Breakdown](docs/screenshots/03-slow-n-plus-one-trace.png)
+
 ---
 
 ## Quickstart (3 Steps)
@@ -121,6 +123,21 @@ If you skipped Step 2, sign in with the default credentials:
 
 ---
 
+## Screenshots
+
+| Console Overview & Health Header | Error & Stack Trace Inspector |
+| --- | --- |
+| ![Traceboard Overview](docs/screenshots/02-overview.png) | ![Traceboard Error Stack Trace](docs/screenshots/04-error-stacktrace.png) |
+
+<details>
+<summary>Built-in Sign-In Screen</summary>
+
+![Traceboard Login](docs/screenshots/01-login.png)
+
+</details>
+
+---
+
 ## Run the Sample App
 
 ```bash
@@ -128,7 +145,12 @@ mvn test
 mvn -pl traceboard-sample spring-boot:run
 ```
 
-Open `http://localhost:8080/traceboard` (`traceboard` / `demo-pass`), hit `/demo/fast` and `/demo/slow`, and inspect the latency breakdown.
+Open `http://localhost:8080/traceboard` (`traceboard` / `demo-pass`), then hit a few sample endpoints to see Traceboard in action:
+- `GET /api/orders/1` — fast `200` request (zero trace overhead)
+- `GET /api/orders` — slow request with `19` SQL queries and **N+1 suspected** breakdown
+- `POST /api/coupons/apply` — `422` validation warning
+- `POST /api/payments/charge/7` — `500` error with formatted Java stack trace
+- `GET /demo/fast` and `GET /demo/slow` — minimal latency endpoints
 
 ## Spring Boot 3.4+ and 4.x Compatibility
 
