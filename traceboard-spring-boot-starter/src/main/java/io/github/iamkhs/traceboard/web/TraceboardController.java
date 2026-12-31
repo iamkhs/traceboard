@@ -9,6 +9,7 @@ import io.github.iamkhs.traceboard.service.TraceboardLogQueryService;
 import io.github.iamkhs.traceboard.service.TraceboardSummaryService;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
@@ -27,6 +28,7 @@ import org.springframework.web.bind.annotation.RestController;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -39,8 +41,16 @@ import java.util.Map;
 @RequestMapping("${traceboard.base-path:/traceboard}")
 public class TraceboardController {
 
+    private static final String UI_CSP =
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                    + "img-src 'self' data:; font-src 'self'; connect-src 'self'; "
+                    + "frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
+
     private static final Map<String, AssetSpec> ALLOWED_ASSETS = Map.of(
             "css/traceboard.css", new AssetSpec("static/traceboard/css/traceboard.css", "text/css;charset=UTF-8"),
+            "fonts/inter-latin.woff2", new AssetSpec("static/traceboard/fonts/inter-latin.woff2", "font/woff2"),
+            "fonts/jetbrains-mono-latin.woff2", new AssetSpec("static/traceboard/fonts/jetbrains-mono-latin.woff2", "font/woff2"),
+            "js/theme-init.js", new AssetSpec("static/traceboard/js/theme-init.js", "application/javascript;charset=UTF-8"),
             "js/api.js", new AssetSpec("static/traceboard/js/api.js", "application/javascript;charset=UTF-8"),
             "js/format.js", new AssetSpec("static/traceboard/js/format.js", "application/javascript;charset=UTF-8"),
             "js/summary.js", new AssetSpec("static/traceboard/js/summary.js", "application/javascript;charset=UTF-8"),
@@ -81,16 +91,20 @@ public class TraceboardController {
             String html = StreamUtils.copyToString(is, StandardCharsets.UTF_8)
                     .replace("{{BASE_PATH}}", mountBase);
             return ResponseEntity.ok()
+                    .header("X-Frame-Options", "DENY")
+                    .header("X-Content-Type-Options", "nosniff")
+                    .header("Referrer-Policy", "no-referrer")
+                    .header("Content-Security-Policy", UI_CSP)
                     .contentType(MediaType.parseMediaType("text/html;charset=UTF-8"))
                     .body(html);
         }
     }
 
     @GetMapping("/assets/{folder}/{file}")
-    public ResponseEntity<String> asset(
+    public ResponseEntity<Resource> asset(
             @PathVariable String folder,
             @PathVariable String file
-    ) throws IOException {
+    ) {
         AssetSpec spec = ALLOWED_ASSETS.get(folder + "/" + file);
         if (spec == null) {
             return ResponseEntity.notFound().build();
@@ -99,13 +113,12 @@ public class TraceboardController {
         if (!resource.exists()) {
             return ResponseEntity.notFound().build();
         }
-        try (InputStream is = resource.getInputStream()) {
-            String content = StreamUtils.copyToString(is, StandardCharsets.UTF_8);
-            return ResponseEntity.ok()
-                    .cacheControl(CacheControl.maxAge(Duration.ofHours(1)).cachePublic())
-                    .contentType(MediaType.parseMediaType(spec.contentType()))
-                    .body(content);
-        }
+        Duration maxAge = "fonts".equals(folder) ? Duration.ofDays(30) : Duration.ofHours(1);
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.maxAge(maxAge).cachePublic())
+                .header("X-Content-Type-Options", "nosniff")
+                .contentType(MediaType.parseMediaType(spec.contentType()))
+                .body(resource);
     }
 
     @PostMapping("/api/auth/login")
@@ -192,21 +205,23 @@ public class TraceboardController {
     }
 
     @GetMapping("/api/archives/{fileName:.+}")
-    public ResponseEntity<byte[]> downloadArchive(@PathVariable String fileName) {
-        byte[] content = archiveService.readArchiveBytes(fileName);
+    public ResponseEntity<Resource> downloadArchive(@PathVariable String fileName) {
+        Path target = archiveService.resolveValidatedArchive(fileName);
         return ResponseEntity.ok()
+                .header("X-Content-Type-Options", "nosniff")
                 .contentType(MediaType.parseMediaType("application/gzip"))
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"")
-                .body(content);
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + target.getFileName() + "\"")
+                .body(new FileSystemResource(target));
     }
 
     @GetMapping("/api/logs/download")
-    public ResponseEntity<byte[]> downloadLog(@RequestParam(defaultValue = "app") String type) {
-        TraceboardArchiveService.DownloadableLog file = archiveService.readActiveLog(type);
+    public ResponseEntity<Resource> downloadLog(@RequestParam(defaultValue = "app") String type) {
+        Path file = archiveService.resolveActiveLogPath(type);
         return ResponseEntity.ok()
+                .header("X-Content-Type-Options", "nosniff")
                 .contentType(MediaType.TEXT_PLAIN)
-                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.fileName() + "\"")
-                .body(file.content());
+                .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + file.getFileName() + "\"")
+                .body(new FileSystemResource(file));
     }
 
     private ResponseEntity<Map<String, Object>> ok(Object data, String message) {

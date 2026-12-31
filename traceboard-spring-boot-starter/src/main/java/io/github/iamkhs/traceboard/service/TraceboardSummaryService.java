@@ -1,7 +1,7 @@
 package io.github.iamkhs.traceboard.service;
 
 import io.github.iamkhs.traceboard.TraceboardProperties;
-import io.github.iamkhs.traceboard.logging.LogEntryParser;
+import io.github.iamkhs.traceboard.metrics.TraceboardRequestMetrics;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.env.Environment;
 
@@ -17,38 +17,36 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 /**
- * Collects JVM, disk, HikariCP pool, application health, and recent sampled log/HTTP summary metrics.
- * Uses zero direct Spring JDBC or HikariCP class imports so it works cleanly even when JDBC is absent.
+ * Collects JVM, disk, HikariCP pool, application health, and in-memory HTTP percentile metrics.
+ * Avoids re-reading/parsing log files on every {@code /api/summary} poll so dashboard polling
+ * adds negligible CPU and disk I/O overhead.
  */
 public class TraceboardSummaryService {
-
-    private static final int SUMMARY_SAMPLE_LIMIT = 3_000;
 
     private final TraceboardProperties properties;
     private final Environment environment;
     private final ObjectProvider<DataSource> dataSourceProvider;
     private final TraceboardArchiveService archiveService;
-    private final LogEntryParser entryParser;
     private final TraceboardHealthService healthService;
+    private final TraceboardRequestMetrics requestMetrics;
 
     public TraceboardSummaryService(
             TraceboardProperties properties,
             Environment environment,
             ObjectProvider<DataSource> dataSourceProvider,
             TraceboardArchiveService archiveService,
-            LogEntryParser entryParser,
-            TraceboardHealthService healthService
+            TraceboardHealthService healthService,
+            TraceboardRequestMetrics requestMetrics
     ) {
         this.properties = properties;
         this.environment = environment;
         this.dataSourceProvider = dataSourceProvider;
         this.archiveService = archiveService;
-        this.entryParser = entryParser;
         this.healthService = healthService;
+        this.requestMetrics = requestMetrics;
     }
 
     public Map<String, Object> getSummary() {
@@ -70,73 +68,23 @@ public class TraceboardSummaryService {
         Map<String, Object> dbPool = readDbPoolStats(dataSourceProvider != null ? dataSourceProvider.getIfAvailable() : null);
 
         Path base = archiveService.baseLogDir();
+        Path jsonFile = base.resolve("app-json.log");
+        Path appFile = base.resolve("app.log");
+        Path errFile = base.resolve("error.log");
         List<Map<String, Object>> logFiles = List.of(
-                archiveService.describeFile(base.resolve("app.log")),
-                archiveService.describeFile(base.resolve("error.log")),
-                archiveService.describeFile(base.resolve("app-json.log"))
+                archiveService.describeFile(appFile),
+                archiveService.describeFile(errFile),
+                archiveService.describeFile(jsonFile)
         );
+        String logSource = Files.isRegularFile(jsonFile)
+                ? "app-json.log"
+                : (Files.isRegularFile(appFile) ? "app.log" : "none");
 
         Map<String, Object> disk = describeDiskUsage(base);
         int archiveCount = archiveService.listArchivePaths().size();
 
         TraceboardHealthService.HealthReport health = healthService.evaluate(heapPercent, disk, dbPool);
-
-        long slowThresholdMs = properties.getSlowThresholdMs();
-        String basePath = properties.normalizedBasePath();
-        LogEntryParser.LoadedEntries loaded = entryParser.loadRecentEntries(base, SUMMARY_SAMPLE_LIMIT);
-        int info = 0, warn = 0, error = 0;
-        int requests2xx = 0, requests3xx = 0, requests4xx = 0, requests5xx = 0, httpTotal = 0;
-        long totalDurationMs = 0L, maxDurationMs = 0L;
-        int slowCount = 0;
-        int totalAppEntries = 0;
-
-        for (Map<String, Object> entry : loaded.entries()) {
-            if (entryParser.isQuietSelfEntry(entry, basePath)) {
-                continue;
-            }
-            totalAppEntries++;
-            String lvl = String.valueOf(entry.getOrDefault("level", "INFO")).toUpperCase(Locale.ENGLISH);
-            switch (lvl) {
-                case "ERROR" -> error++;
-                case "WARN" -> warn++;
-                default -> info++;
-            }
-            if (entry.get("httpStatus") instanceof Integer status) {
-                httpTotal++;
-                switch (status / 100) {
-                    case 2 -> requests2xx++;
-                    case 3 -> requests3xx++;
-                    case 4 -> requests4xx++;
-                    case 5 -> requests5xx++;
-                    default -> {
-                    }
-                }
-            }
-            if (entry.get("durationMs") instanceof Long dur) {
-                totalDurationMs += dur;
-                if (dur > maxDurationMs) maxDurationMs = dur;
-                if (dur >= slowThresholdMs) slowCount++;
-            }
-        }
-
-        Map<String, Object> recentCounts = new LinkedHashMap<>();
-        recentCounts.put("info", info);
-        recentCounts.put("warn", warn);
-        recentCounts.put("error", error);
-        recentCounts.put("total", totalAppEntries);
-        recentCounts.put("sampleLimit", SUMMARY_SAMPLE_LIMIT);
-
-        Map<String, Object> httpStats = new LinkedHashMap<>();
-        httpStats.put("total", httpTotal);
-        httpStats.put("requests2xx", requests2xx);
-        httpStats.put("requests3xx", requests3xx);
-        httpStats.put("requests4xx", requests4xx);
-        httpStats.put("requests5xx", requests5xx);
-        httpStats.put("avgDurationMs", httpTotal > 0 ? Math.round((double) totalDurationMs / httpTotal) : 0L);
-        httpStats.put("maxDurationMs", maxDurationMs);
-        httpStats.put("slowCount", slowCount);
-        httpStats.put("slowThresholdMs", slowThresholdMs);
-        httpStats.put("sampled", true);
+        Map<String, Object> httpStats = requestMetrics.snapshot(properties.getSlowThresholdMs());
 
         Map<String, Object> retentionPolicy = new LinkedHashMap<>();
         retentionPolicy.put("maxFileSize", "50MB");
@@ -172,8 +120,7 @@ public class TraceboardSummaryService {
         payload.put("retentionPolicy", retentionPolicy);
         payload.put("logFiles", logFiles);
         payload.put("archiveCount", archiveCount);
-        payload.put("logSource", loaded.source());
-        payload.put("recentCounts", recentCounts);
+        payload.put("logSource", logSource);
         payload.put("httpStats", httpStats);
         return payload;
     }
@@ -191,7 +138,7 @@ public class TraceboardSummaryService {
         Object current = ds;
         int depth = 0;
         while (current != null && depth < 5) {
-            if ("com.zaxxer.hikari.HikariDataSource".equals(current.getClass().getName())) {
+            if (isHikariDataSource(current)) {
                 try {
                     Method getPool = current.getClass().getMethod("getHikariPoolMXBean");
                     Method getMax = current.getClass().getMethod("getMaximumPoolSize");
@@ -218,9 +165,17 @@ public class TraceboardSummaryService {
         return dbPool;
     }
 
-    /**
-     * Reflectively unwraps {@code DelegatingDataSource#getTargetDataSource()} without importing Spring JDBC.
-     */
+    private static boolean isHikariDataSource(Object candidate) {
+        Class<?> cls = candidate.getClass();
+        while (cls != null && cls != Object.class) {
+            if ("com.zaxxer.hikari.HikariDataSource".equals(cls.getName())) {
+                return true;
+            }
+            cls = cls.getSuperclass();
+        }
+        return false;
+    }
+
     private static Object unwrapTargetDataSource(Object candidate) {
         try {
             Method m = candidate.getClass().getMethod("getTargetDataSource");

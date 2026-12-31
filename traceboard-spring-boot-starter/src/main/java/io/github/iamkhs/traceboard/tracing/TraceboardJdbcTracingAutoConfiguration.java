@@ -14,6 +14,8 @@ import org.springframework.jdbc.datasource.DelegatingDataSource;
 
 import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.sql.CallableStatement;
 import java.sql.Connection;
@@ -24,7 +26,10 @@ import java.util.Set;
 
 /**
  * Isolated JDBC SQL tracing auto-configuration.
- * Only loads when both {@link DataSource} and Spring JDBC's {@link DelegatingDataSource} are on the classpath.
+ * <p>
+ * Preserves concrete {@link DataSource} bean types (such as {@code HikariDataSource}) by using a
+ * Spring AOP CGLIB proxy when Spring AOP is available, falling back to {@link TracingDataSource}
+ * when AOP is absent or the bean class is {@code final}.
  */
 @AutoConfiguration
 @EnableConfigurationProperties(TraceboardProperties.class)
@@ -39,16 +44,69 @@ public class TraceboardJdbcTracingAutoConfiguration {
 
     @Bean
     @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
+    @ConditionalOnProperty(prefix = "traceboard.tracing", name = "jdbc-enabled", havingValue = "true", matchIfMissing = true)
     public static BeanPostProcessor traceboardDataSourcePostProcessor() {
         return new BeanPostProcessor() {
             @Override
             public Object postProcessAfterInitialization(Object bean, String beanName) throws BeansException {
-                if (bean instanceof DataSource ds && !(bean instanceof TracingDataSource)) {
-                    return new TracingDataSource(ds);
+                if (bean instanceof DataSource ds && !(bean instanceof TracingDataSource) && !isAlreadyProxiedByTraceboard(bean)) {
+                    Object cglibProxy = tryCreateClassPreservingProxy(ds);
+                    return cglibProxy != null ? cglibProxy : new TracingDataSource(ds);
                 }
                 return bean;
             }
         };
+    }
+
+    private static boolean isAlreadyProxiedByTraceboard(Object bean) {
+        return bean instanceof TraceboardProxiedDataSource;
+    }
+
+    /**
+     * Reflectively uses Spring AOP's {@code ProxyFactory} (CGLIB subclass proxy) so beans injected
+     * by concrete type (e.g., {@code @Autowired HikariDataSource}) continue to resolve cleanly.
+     */
+    private static Object tryCreateClassPreservingProxy(DataSource target) {
+        Class<?> targetClass = target.getClass();
+        if (Modifier.isFinal(targetClass.getModifiers()) || Proxy.isProxyClass(targetClass)) {
+            return null;
+        }
+        try {
+            Class<?> proxyFactoryClass = Class.forName("org.springframework.aop.framework.ProxyFactory");
+            Class<?> methodInterceptorClass = Class.forName("org.aopalliance.intercept.MethodInterceptor");
+            Object factory = proxyFactoryClass.getConstructor(Object.class).newInstance(target);
+            proxyFactoryClass.getMethod("setProxyTargetClass", boolean.class).invoke(factory, true);
+            proxyFactoryClass.getMethod("addInterface", Class.class).invoke(factory, TraceboardProxiedDataSource.class);
+
+            Object interceptor = Proxy.newProxyInstance(
+                    methodInterceptorClass.getClassLoader(),
+                    new Class<?>[]{methodInterceptorClass},
+                    (proxy, method, args) -> {
+                        if ("invoke".equals(method.getName()) && args != null && args.length == 1) {
+                            Object invocation = args[0];
+                            Method targetMethod = (Method) invocation.getClass().getMethod("getMethod").invoke(invocation);
+                            Object result = invocation.getClass().getMethod("proceed").invoke(invocation);
+                            if ("getConnection".equals(targetMethod.getName()) && result instanceof Connection conn) {
+                                RequestTraceContext ctx = RequestTraceContext.current();
+                                return ctx == null ? conn : TracingDataSource.wrapConnection(conn, ctx);
+                            }
+                            return result;
+                        }
+                        return null;
+                    }
+            );
+            proxyFactoryClass.getMethod("addAdvice", Class.forName("org.aopalliance.aop.Advice"))
+                    .invoke(factory, interceptor);
+            return proxyFactoryClass.getMethod("getProxy").invoke(factory);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Marker interface added to CGLIB-proxied DataSources to prevent double-wrapping.
+     */
+    public interface TraceboardProxiedDataSource {
     }
 
     public static final class TracingDataSource extends DelegatingDataSource {
@@ -92,7 +150,7 @@ public class TraceboardJdbcTracingAutoConfiguration {
             return (target != null && iface.isInstance(target)) || super.isWrapperFor(iface);
         }
 
-        private static Connection wrapConnection(Connection delegate, RequestTraceContext ctx) {
+        static Connection wrapConnection(Connection delegate, RequestTraceContext ctx) {
             return (Connection) Proxy.newProxyInstance(
                     Connection.class.getClassLoader(),
                     new Class<?>[]{Connection.class},

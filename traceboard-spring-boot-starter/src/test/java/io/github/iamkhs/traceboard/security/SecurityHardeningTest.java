@@ -1,15 +1,68 @@
 package io.github.iamkhs.traceboard.security;
 
+import io.github.iamkhs.traceboard.TraceboardProperties;
+import io.github.iamkhs.traceboard.tracing.TraceboardRequestFilter;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class SecurityHardeningTest {
+
+    @Test
+    void authFilterEnforcesDenyByDefaultAndBlocksPathTricks() throws Exception {
+        TraceboardProperties props = new TraceboardProperties();
+        props.getAuth().setPassword("strong-pass");
+        TraceboardTokenService tokenService = new TraceboardTokenService(props);
+        TraceboardAuthFilter filter = new TraceboardAuthFilter(props, tokenService);
+
+        // Suspicious path sequences rejected with 400 (including matrix variable directly on basePath)
+        for (String badUri : List.of(
+                "/traceboard;x=1/api/summary",
+                "/traceboard//api/summary",
+                "/traceboard/api;v=1/summary",
+                "/traceboard/api/../api/summary",
+                "/traceboard/api/%2e%2e/summary"
+        )) {
+            MockHttpServletRequest req = new MockHttpServletRequest("GET", badUri);
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            filter.doFilter(req, res, new MockFilterChain());
+            assertEquals(400, res.getStatus(), "Expected 400 for " + badUri);
+        }
+
+        // Valid API call sets Cache-Control: no-store
+        TraceboardTokenService.IssuedToken issued = tokenService.issueToken("traceboard");
+        MockHttpServletRequest apiReq = new MockHttpServletRequest("GET", "/traceboard/api/summary");
+        apiReq.addHeader(TraceboardAuthFilter.TOKEN_HEADER, issued.token());
+        MockHttpServletResponse apiRes = new MockHttpServletResponse();
+        filter.doFilter(apiReq, apiRes, new MockFilterChain());
+        assertEquals(200, apiRes.getStatus());
+        assertEquals("no-store", apiRes.getHeader("Cache-Control"));
+        assertEquals("nosniff", apiRes.getHeader("X-Content-Type-Options"));
+
+        // Unknown path under /traceboard denied by default without token
+        MockHttpServletRequest unknownReq = new MockHttpServletRequest("GET", "/traceboard/internal/secret");
+        MockHttpServletResponse unknownRes = new MockHttpServletResponse();
+        filter.doFilter(unknownReq, unknownRes, new MockFilterChain());
+        assertEquals(401, unknownRes.getStatus());
+
+        // Oversized token rejected immediately
+        assertNull(tokenService.verifyToken("a".repeat(TraceboardTokenService.MAX_TOKEN_LENGTH + 10)));
+        assertFalse(tokenService.verifyCredentials("ops", "x".repeat(TraceboardTokenService.MAX_CREDENTIAL_LENGTH + 1)));
+
+        // X-Tenant-Id sanitization caps length and strips unsafe chars
+        String dirty = "acme/prod\r\nINJECT-" + "z".repeat(100);
+        String clean = TraceboardRequestFilter.sanitizeHeaderToken(dirty);
+        assertEquals(64, clean.length());
+        assertFalse(clean.contains("\n") || clean.contains("/"));
+    }
 
     @Test
     void loginRateLimiterEnforcesWindowAndBoundedCapacity() {

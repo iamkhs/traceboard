@@ -4,14 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Traceboard</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
-    rel="stylesheet"
-  />
   <link rel="stylesheet" href="{{BASE_PATH}}/assets/css/traceboard.css" />
-  <script>try{var t=localStorage.getItem("traceboard_theme");if(t==="dark"||t==="light")document.documentElement.dataset.theme=t;}catch(e){}</script>
+  <script src="{{BASE_PATH}}/assets/js/theme-init.js"></script>
 </head>
 <body>
   <!-- Dedicated Dev/Ops Full-Page Login Screen -->
@@ -163,7 +157,7 @@
 
     <div class="t-cell">
       <div class="t-label"><span>HTTP / Latency</span><span id="kpiHttpTotal" class="mono">0 req</span></div>
-      <div class="t-value"><span id="kpiAvgLatency">0 ms</span><small>avg / max <span id="kpiMaxLatency">0 ms</span></small></div>
+      <div class="t-value" id="kpiLatencyRow"><span id="kpiP95Latency">0 ms</span><small>p95 / p99 <span id="kpiP99Latency">0 ms</span> / avg <span id="kpiAvgLatency">0 ms</span></small></div>
       <div class="t-sub">
         <button type="button" class="mini-link ok" data-quick-status="2xx">2xx: <span id="kpi2xx">0</span></button>
         <button type="button" class="mini-link warn" data-quick-status="4xx">4xx: <span id="kpi4xx">0</span></button>

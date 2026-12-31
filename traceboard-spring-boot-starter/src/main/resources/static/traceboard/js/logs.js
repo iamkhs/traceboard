@@ -374,7 +374,11 @@ export function createLogsView(state, onFiltersChanged) {
         "timestamp", "level", "httpMethod", "httpStatus", "durationMs",
         "requestId", "clientIp", "tenant", "user", "logger", "message", "exception",
       ];
-      const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const q = (v) => {
+        let s = String(v ?? "");
+        if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+        return `"${s.replace(/"/g, '""')}"`;
+      };
       content = [cols.join(",")].concat(state.entries.map((e) => cols.map((c) => q(e[c])).join(","))).join("\n");
       mime = "text/csv;charset=utf-8";
     } else {

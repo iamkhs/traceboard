@@ -17,10 +17,12 @@ import java.util.zip.GZIPOutputStream;
 
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -41,13 +43,19 @@ class SampleIntegrationTest {
 
     @Test
     void fullPlugAndPlayLifecycleWorksEndToEnd() throws Exception {
-        // 1. UI served publicly, branded as Traceboard, 100% pure 7-bit ASCII
+        // 1. UI served publicly, branded as Traceboard, security headers set, offline-safe, 100% pure 7-bit ASCII
         String html = mockMvc.perform(get("/traceboard"))
                 .andExpect(status().isOk())
+                .andExpect(header().string("X-Frame-Options", "DENY"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Referrer-Policy", "no-referrer"))
+                .andExpect(header().string("Content-Security-Policy", containsString("script-src 'self'")))
                 .andExpect(content().string(containsString("Traceboard")))
                 .andExpect(content().string(containsString("id=\"aroundTimeBtn\"")))
                 .andExpect(content().string(containsString("/traceboard/assets/css/traceboard.css")))
+                .andExpect(content().string(containsString("/traceboard/assets/js/theme-init.js")))
                 .andExpect(content().string(containsString("/traceboard/assets/js/app.js")))
+                .andExpect(content().string(not(containsString("fonts.googleapis.com"))))
                 .andReturn()
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);
@@ -56,6 +64,7 @@ class SampleIntegrationTest {
         // Modular static assets are served publicly and pure 7-bit ASCII; unknown assets 404
         for (String assetPath : new String[]{
                 "/traceboard/assets/css/traceboard.css",
+                "/traceboard/assets/js/theme-init.js",
                 "/traceboard/assets/js/app.js",
                 "/traceboard/assets/js/api.js",
                 "/traceboard/assets/js/format.js",
@@ -69,6 +78,14 @@ class SampleIntegrationTest {
                     .getResponse()
                     .getContentAsString(StandardCharsets.UTF_8);
             assertFalse(asset.chars().anyMatch(ch -> ch > 0x7F), "Asset must be pure 7-bit ASCII: " + assetPath);
+        }
+        for (String fontPath : new String[]{
+                "/traceboard/assets/fonts/inter-latin.woff2",
+                "/traceboard/assets/fonts/jetbrains-mono-latin.woff2"
+        }) {
+            mockMvc.perform(get(fontPath))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string("Content-Type", containsString("font/woff2")));
         }
         mockMvc.perform(get("/traceboard/assets/js/nonexistent.js"))
                 .andExpect(status().isNotFound());
@@ -88,11 +105,17 @@ class SampleIntegrationTest {
                 .getContentAsString(StandardCharsets.UTF_8);
         String token = new ObjectMapper().readTree(loginBody).path("data").path("token").asText();
 
-        // 4. Summary reports host app name (using dedicated X-Traceboard-Token header)
+        // 4. Summary reports host app name, built-in health, and in-memory P50/P95/P99 metrics
         mockMvc.perform(get("/traceboard/api/summary")
                         .header("X-Traceboard-Token", token))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.data.status").value("UP"))
+                .andExpect(jsonPath("$.data.healthSource").value("builtin"))
+                .andExpect(jsonPath("$.data.healthChecks.db").value("UP"))
+                .andExpect(jsonPath("$.data.httpStats.sampled").value(false))
+                .andExpect(jsonPath("$.data.httpStats.p50Ms").isNumber())
+                .andExpect(jsonPath("$.data.httpStats.p95Ms").isNumber())
+                .andExpect(jsonPath("$.data.httpStats.p99Ms").isNumber())
                 .andExpect(jsonPath("$.data.appName").value("traceboard-sample"));
 
         // Backwards-compatible Authorization: Bearer fallback still works

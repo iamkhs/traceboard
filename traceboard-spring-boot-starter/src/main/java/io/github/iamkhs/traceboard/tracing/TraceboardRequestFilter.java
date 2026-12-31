@@ -1,6 +1,7 @@
 package io.github.iamkhs.traceboard.tracing;
 
 import io.github.iamkhs.traceboard.TraceboardProperties;
+import io.github.iamkhs.traceboard.metrics.TraceboardRequestMetrics;
 import io.github.iamkhs.traceboard.security.TrustedProxyResolver;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -17,8 +18,9 @@ import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
- * Correlates incoming HTTP requests with {@code X-Request-Id}, populates SLF4J MDC fields,
- * and attaches a compact latency trace ONLY when elapsed time exceeds {@code slowThresholdMs}.
+ * Correlates incoming HTTP requests with {@code X-Request-Id}, populates sanitized SLF4J MDC fields,
+ * updates lock-free in-memory latency metrics, and attaches a compact latency trace ONLY when
+ * elapsed time exceeds {@code slowThresholdMs}.
  */
 public class TraceboardRequestFilter extends OncePerRequestFilter {
 
@@ -30,19 +32,26 @@ public class TraceboardRequestFilter extends OncePerRequestFilter {
 
     private static final Logger log = LoggerFactory.getLogger(TraceboardRequestFilter.class);
     private static final Pattern SAFE_CHARS = Pattern.compile("[^A-Za-z0-9._-]");
+    private static final int MAX_HEADER_VALUE_LEN = 64;
 
     private final TraceboardProperties properties;
     private final TrustedProxyResolver proxyResolver;
+    private final TraceboardRequestMetrics requestMetrics;
 
     public TraceboardRequestFilter(TraceboardProperties properties) {
-        this(properties, new TrustedProxyResolver(properties.getSecurity().getTrustedProxies()));
+        this(properties, new TrustedProxyResolver(properties.getSecurity().getTrustedProxies()), null);
     }
 
-    public TraceboardRequestFilter(TraceboardProperties properties, TrustedProxyResolver proxyResolver) {
+    public TraceboardRequestFilter(
+            TraceboardProperties properties,
+            TrustedProxyResolver proxyResolver,
+            TraceboardRequestMetrics requestMetrics
+    ) {
         this.properties = properties;
         this.proxyResolver = proxyResolver != null
                 ? proxyResolver
                 : new TrustedProxyResolver(properties.getSecurity().getTrustedProxies());
+        this.requestMetrics = requestMetrics;
     }
 
     @Override
@@ -59,9 +68,9 @@ public class TraceboardRequestFilter extends OncePerRequestFilter {
 
         MDC.put(MDC_REQUEST_ID, requestId);
         MDC.put(MDC_CLIENT_IP, proxyResolver.resolveClientIp(request));
-        String tenant = request.getHeader("X-Tenant-Id");
-        if (tenant != null && !tenant.isBlank() && previousTenant == null) {
-            MDC.put(MDC_TENANT, tenant.trim());
+        String tenant = sanitizeHeaderToken(request.getHeader("X-Tenant-Id"));
+        if (tenant != null && previousTenant == null) {
+            MDC.put(MDC_TENANT, tenant);
         }
         response.setHeader(REQUEST_ID_HEADER, requestId);
 
@@ -75,8 +84,12 @@ public class TraceboardRequestFilter extends OncePerRequestFilter {
         );
 
         long startNanos = System.nanoTime();
+        boolean unhandledException = false;
         try {
             filterChain.doFilter(request, response);
+        } catch (Throwable ex) {
+            unhandledException = true;
+            throw ex;
         } finally {
             long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
             if (MDC.get(MDC_USER) == null) {
@@ -87,12 +100,19 @@ public class TraceboardRequestFilter extends OncePerRequestFilter {
                 }
             }
 
-            if (traceCtx != null && elapsedMs >= properties.getSlowThresholdMs()) {
+            long slowThresholdMs = properties.getSlowThresholdMs();
+            boolean slow = elapsedMs >= slowThresholdMs;
+            if (traceCtx != null && slow) {
                 MDC.put(RequestTraceContext.MDC_TRACE, traceCtx.toJson(elapsedMs));
             }
 
             String method = request.getMethod();
-            int status = response.getStatus();
+            int rawStatus = response.getStatus();
+            int status = (unhandledException && rawStatus < 400) ? HttpServletResponse.SC_INTERNAL_SERVER_ERROR : rawStatus;
+
+            if (!quiet && requestMetrics != null) {
+                requestMetrics.record(status, elapsedMs, slow);
+            }
 
             if (quiet && status < 400) {
                 log.debug("HTTP {} {} -> {} ({} ms)", method, uri, status, elapsedMs);
@@ -138,12 +158,20 @@ public class TraceboardRequestFilter extends OncePerRequestFilter {
     }
 
     private String resolveRequestId(String incoming) {
-        if (incoming != null && !incoming.isBlank()) {
-            String sanitized = SAFE_CHARS.matcher(incoming.trim()).replaceAll("");
-            if (!sanitized.isEmpty()) {
-                return sanitized.length() > 64 ? sanitized.substring(0, 64) : sanitized;
-            }
+        String sanitized = sanitizeHeaderToken(incoming);
+        return sanitized != null ? sanitized : "req-" + UUID.randomUUID().toString().substring(0, 8);
+    }
+
+    public static String sanitizeHeaderToken(String incoming) {
+        if (incoming == null || incoming.isBlank()) {
+            return null;
         }
-        return "req-" + UUID.randomUUID().toString().substring(0, 8);
+        String sanitized = SAFE_CHARS.matcher(incoming.trim()).replaceAll("");
+        if (sanitized.isEmpty()) {
+            return null;
+        }
+        return sanitized.length() > MAX_HEADER_VALUE_LEN
+                ? sanitized.substring(0, MAX_HEADER_VALUE_LEN)
+                : sanitized;
     }
 }

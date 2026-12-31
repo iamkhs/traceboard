@@ -25,6 +25,8 @@ import java.util.UUID;
 public class TraceboardTokenService {
 
     public static final int MIN_SECRET_BYTES = 32;
+    public static final int MAX_TOKEN_LENGTH = 4096;
+    public static final int MAX_CREDENTIAL_LENGTH = 256;
 
     private static final Logger log = LoggerFactory.getLogger(TraceboardTokenService.class);
     private static final String HMAC_ALG = "HmacSHA256";
@@ -114,7 +116,9 @@ public class TraceboardTokenService {
     }
 
     public boolean verifyCredentials(String username, String password) {
-        if (username == null || password == null) {
+        if (username == null || password == null
+                || username.length() > MAX_CREDENTIAL_LENGTH
+                || password.length() > MAX_CREDENTIAL_LENGTH) {
             return false;
         }
         String expectedUser = properties.getAuth().getUsername();
@@ -149,7 +153,7 @@ public class TraceboardTokenService {
     }
 
     public VerifiedToken verifyToken(String token) {
-        if (token == null || token.isBlank()) {
+        if (token == null || token.isBlank() || token.length() > MAX_TOKEN_LENGTH) {
             return null;
         }
         String[] parts = token.split("\\.");

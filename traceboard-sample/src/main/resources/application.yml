@@ -17,3 +17,5 @@ traceboard:
   slow-threshold-ms: 500
   trace-packages:
     - com.demo.shop
+server:
+  port: 9031

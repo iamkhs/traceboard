@@ -218,8 +218,17 @@ public class TraceboardProperties {
     }
 
     public static class Tracing {
+        private boolean jdbcEnabled = true;
         private int nPlusOneTotalThreshold = 15;
         private int nPlusOneRepeatThreshold = 5;
+
+        public boolean isJdbcEnabled() {
+            return jdbcEnabled;
+        }
+
+        public void setJdbcEnabled(boolean jdbcEnabled) {
+            this.jdbcEnabled = jdbcEnabled;
+        }
 
         public int getNPlusOneTotalThreshold() {
             return nPlusOneTotalThreshold;

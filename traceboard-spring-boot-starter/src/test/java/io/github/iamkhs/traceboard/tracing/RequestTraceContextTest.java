@@ -89,6 +89,13 @@ class RequestTraceContextTest {
     }
 
     @Test
+    void masksStringLiteralsAndNormalizesWhitespaceInSql() {
+        String masked = RequestTraceContext.normalizeAndMaskSql(
+                "SELECT  *  FROM  users\nWHERE email = 'alice@example.com' AND note = 'it''s secret'");
+        assertEquals("SELECT * FROM users WHERE email = '?' AND note = '?'", masked);
+    }
+
+    @Test
     void clearsThreadLocalCleanly() {
         RequestTraceContext ctx = RequestTraceContext.start();
         ctx.recordSql("select 1", 1_000_000L);

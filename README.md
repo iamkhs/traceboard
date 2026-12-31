@@ -1,5 +1,6 @@
 # Traceboard
 
+[![CI](https://github.com/iamkhs/traceboard/actions/workflows/ci.yml/badge.svg)](https://github.com/iamkhs/traceboard/actions/workflows/ci.yml)
 [![JitPack](https://jitpack.io/v/iamkhs/traceboard.svg)](https://jitpack.io/#iamkhs/traceboard)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
@@ -97,12 +98,13 @@ In non-production profiles, if you skipped Step 2, sign in with the default cred
 
 ## Features
 
-- **Zero-config JSON logs:** Auto-attaches a rolling JSON file appender (`logs/app-json.log`, 50 MB / 30-day `.gz` retention) on startup when Logback is present — no `logback-spring.xml` edits needed. Apps using Log4j2 or without Logback/JDBC/AOP boot cleanly via isolated conditional auto-configurations.
-- **Low-overhead slow-request tracer:** Lightweight `ThreadLocal` tracer wraps JDBC statements and `@Service` spans only on active non-quiet requests, with **zero trace-JSON allocation** on fast requests. Embeds a bounded top-K `trace` breakdown (`dbMs`, `appMs`, `sqlCount`, `nPlusOneSuspected`, top 5 slowest spans, top 5 slowest SQL queries) only when `elapsedMs >= slowThresholdMs`.
+- **Zero-config non-blocking JSON logs:** Auto-attaches a rolling JSON file appender wrapped in a non-blocking `AsyncAppender` (`logs/app-json.log`, 50 MB / 30-day `.gz` retention, `neverBlock=true`) on startup when Logback is present — disk I/O spikes never block HTTP request threads. Apps using Log4j2 or without Logback/JDBC/AOP boot cleanly via isolated conditional auto-configurations.
+- **Low-overhead slow-request tracer:** Lazily allocated, thread-safe `ThreadLocal` tracer wraps JDBC statements (preserving concrete `HikariDataSource` bean types via CGLIB when AOP is present) and `@Service` spans only on active non-quiet requests, with **zero trace-JSON allocation** on fast requests. Masks single-quoted SQL string literals to prevent PII leaks, embeds a bounded top-K `trace` breakdown on slow requests, and provides `TraceboardTaskDecorator` for `@Async` / `CompletableFuture` propagation.
+- **In-memory P50 / P95 / P99 latency histogram:** Fixed-memory (`~300 B`), lock-free `TraceboardRequestMetrics` tracks real since-boot HTTP percentiles and status counts with zero disk reads on `/api/summary` polls.
 - **Production-grade health checks (no Actuator required):** Automatically delegates to Spring Boot Actuator's `HealthEndpoint` when present; otherwise runs built-in checks (10s-cached JDBC `Connection.isValid(2)` probe, HikariCP waiting-thread check, log-disk free space, and JVM heap pressure) to report `UP`, `DEGRADED`, or `DOWN`.
-- **Fast recent & `.gz` range search:** Serves live polling from a bounded 4 MB reverse-tail (`recent` mode, with a fast-tail shortcut for `15m`/`1h`) and routes `from`/`to` queries straight to date-matched `.gz` archives with early-exit scanning and `200,000`-line / `3,000 ms` safety caps. Summary HTTP/log counters are sampled from up to 3,000 recent entries.
-- **Hardened isolated security:** Built-in HMAC-SHA256 tokens (32+ byte secret validation), pluggable `TokenRevocationStore` (in-memory by default for single-instance setups; register a custom Redis/JDBC bean for multi-instance deployments), bounded self-pruning per-IP login rate limiter, and `trusted-proxies` CIDR filtering so `X-Forwarded-For` cannot be spoofed.
-- **Developer-focused modular UI:** Clean light and dark mode master-detail console (`Inter` + `JetBrains Mono`) split into plain HTML/CSS/ES-module static files (zero npm build step), color-coded HTTP method badges (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`), 12-hour timestamps, keyboard shortcuts (`/` search, `Up/Down` step, `Esc` close), `+-5m` incident window picker, and one-click `Copy trace`.
+- **Fast recent & `.gz` range search:** Serves live polling from a bounded 4 MB reverse-tail (`recent` mode, with a fast-tail shortcut for `15m`/`1h`) and routes `from`/`to` queries straight to date-matched `.gz` archives with early-exit scanning and `200,000`-line / `3,000 ms` safety caps. Log/archive downloads stream via `FileSystemResource`.
+- **Defense-in-depth isolated security:** Deny-by-default auth filter on `${basePath}/*` (blocking `..`, `//`, `;` traversal tricks), strict `script-src 'self'` CSP + `X-Frame-Options: DENY` + `Referrer-Policy: no-referrer`, HMAC-SHA256 tokens (32+ byte secret validation, 4 KB token cap), pluggable `TokenRevocationStore`, bounded self-pruning per-IP login rate limiter, and `trusted-proxies` CIDR filtering.
+- **Offline-safe modular UI:** Clean light and dark mode master-detail console split into plain HTML/CSS/ES-module static files (zero npm build step, zero external font/CDN requests), color-coded HTTP method badges (`GET`/`POST`/`PUT`/`PATCH`/`DELETE`), 12-hour timestamps, keyboard shortcuts (`/` search, `Up/Down` step, `Esc` close), `+-5m` incident window picker, and one-click `Copy trace`.
 
 ---
 
@@ -117,6 +119,7 @@ In non-production profiles, if you skipped Step 2, sign in with the default cred
 | `traceboard.auto-configure-logback` | `TRACEBOARD_AUTO_CONFIGURE_LOGBACK` | `true` | Auto-attach rolling JSON file appender |
 | `traceboard.slow-threshold-ms` | `TRACEBOARD_SLOW_THRESHOLD_MS` | `500` | Threshold for attaching SQL/service trace |
 | `traceboard.trace-packages` | `TRACEBOARD_TRACE_PACKAGES` | auto-detected | Packages timed for `@Service` spans |
+| `traceboard.tracing.jdbc-enabled` | `TRACEBOARD_TRACING_JDBC_ENABLED` | `true` | Enable/disable JDBC SQL tracing |
 | `traceboard.tracing.n-plus-one-total-threshold` | `TRACEBOARD_TRACING_N_PLUS_ONE_TOTAL_THRESHOLD` | `15` | Total SQL count threshold for N+1 warning |
 | `traceboard.tracing.n-plus-one-repeat-threshold` | `TRACEBOARD_TRACING_N_PLUS_ONE_REPEAT_THRESHOLD` | `5` | Repeated normalized SQL threshold for N+1 warning |
 | `traceboard.auth.username` | `TRACEBOARD_AUTH_USERNAME` | `traceboard` | Login username |
@@ -169,3 +172,4 @@ Traceboard avoids importing `com.fasterxml.jackson.*` (Jackson 2) and `tools.jac
 ## License
 
 MIT License - Copyright (c) 2026 iamkhs.
+Bundled `Inter` and `JetBrains Mono` `.woff2` fonts are licensed under the SIL Open Font License 1.1 (OFL-1.1).

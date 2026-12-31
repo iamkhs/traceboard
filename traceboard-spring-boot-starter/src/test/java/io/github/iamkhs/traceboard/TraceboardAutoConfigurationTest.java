@@ -1,6 +1,7 @@
 package io.github.iamkhs.traceboard;
 
 import ch.qos.logback.classic.LoggerContext;
+import com.zaxxer.hikari.HikariDataSource;
 import io.github.iamkhs.traceboard.logging.TraceboardLogbackAutoConfiguration;
 import io.github.iamkhs.traceboard.security.TraceboardSecurityAutoConfiguration;
 import io.github.iamkhs.traceboard.security.TraceboardTokenService;
@@ -67,6 +68,18 @@ class TraceboardAutoConfigurationTest {
                     assertThat(ctx).doesNotHaveBean(TraceboardJdbcTracingAutoConfiguration.class);
                     assertThat(ctx).doesNotHaveBean(TraceboardServiceTracingAutoConfiguration.class);
                     assertThat(ctx).doesNotHaveBean(TraceboardSecurityAutoConfiguration.class);
+                });
+    }
+
+    @Test
+    void preservesConcreteHikariDataSourceBeanTypeWhenProxied() {
+        runner.withBean(HikariDataSource.class, HikariDataSource::new)
+                .run(ctx -> {
+                    assertThat(ctx).hasNotFailed();
+                    assertThat(ctx).hasSingleBean(HikariDataSource.class);
+                    HikariDataSource bean = ctx.getBean(HikariDataSource.class);
+                    assertThat(bean).isInstanceOf(HikariDataSource.class);
+                    assertThat(bean).isInstanceOf(TraceboardJdbcTracingAutoConfiguration.TraceboardProxiedDataSource.class);
                 });
     }
 }

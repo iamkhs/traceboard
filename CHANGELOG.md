@@ -2,6 +2,22 @@
 
 All notable changes to Traceboard are documented in this file.
 
+## [v0.2.0] - 2026-12-31
+
+### Security
+- **Deny-by-default auth filter (`TraceboardAuthFilter`):** Mounted on `${basePath}` and `${basePath}/*`; rejects path-normalization and matrix-variable bypass tricks (`..`, `//`, `;`, `\`, `%2e`, `%2f`, `%5c`) with `400`, permitting only the public UI root, allowlisted `/assets/**`, and `/api/auth/login` without a valid token.
+- **Strict CSP & browser security headers:** Added `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, and `Content-Security-Policy` with `script-src 'self'` (zero `unsafe-inline` scripts via external `theme-init.js`).
+- **Sensitive API cache & export protection:** Added `Cache-Control: no-store` and `Pragma: no-cache` on all `/api/**` responses; mitigated CSV formula injection (`=`, `+`, `-`, `@`) in CSV log exports.
+- **Input & payload hardening:** Added `4 KB` token length cap and `256`-char credential cap, sanitized/capped `X-Tenant-Id` (64 chars), masked single-quoted SQL string literals (`'?'`) in raw SQL traces, and switched archive/log downloads to streaming `FileSystemResource`.
+
+### Performance & Observability
+- **Non-blocking Logback `AsyncAppender`:** Wrapped the rolling JSON file appender in `AsyncAppender` (`queueSize=1024`, `neverBlock=true`) so disk I/O spikes never block HTTP request threads.
+- **In-memory P50 / P95 / P99 latency histogram (`TraceboardRequestMetrics`):** Fixed-memory (`~300 B`), lock-free latency percentiles and HTTP status counts; eliminated the 4 MB disk log re-read on every `/api/summary` poll and fixed uncaught `500` exception status tracking.
+- **Concrete `HikariDataSource` proxy preservation:** Uses Spring AOP CGLIB proxying when available so host apps injecting `@Autowired HikariDataSource` continue to work cleanly (with automatic fallback to `TracingDataSource` and `traceboard.tracing.jdbc-enabled` toggle).
+- **`@Async` / `CompletableFuture` context propagation:** Added `TraceboardTaskDecorator` and made `RequestTraceContext` thread-safe and lazily allocated with zero-regex SQL normalization.
+- **Self-hosted offline fonts:** Bundled `Inter` and `JetBrains Mono` variable `.woff2` fonts inside `static/traceboard/fonts/` for crisp typography with zero external CDN requests.
+- **GitHub Actions CI matrix:** Added `.github/workflows/ci.yml` testing Java 17 & 21 and Spring Boot 3.4.5 + 4.x starter compatibility.
+
 ## [v0.1.2] - 2026-12-31
 
 ### Security

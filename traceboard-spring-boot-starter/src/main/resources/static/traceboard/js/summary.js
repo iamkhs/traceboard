@@ -74,12 +74,15 @@ export function renderSummary(s) {
   }
 
   const hs = s.httpStats || {};
-  const sampleLimit = s.recentCounts?.sampleLimit;
   const httpTotalEl = $("kpiHttpTotal");
   httpTotalEl.textContent = `${hs.total ?? 0} req`;
-  httpTotalEl.title = sampleLimit ? `Sampled from up to ${sampleLimit} recent log entries` : "Recent sampled HTTP requests";
+  httpTotalEl.title = hs.sampled
+    ? "Sampled from recent log entries"
+    : "Live in-memory metrics since boot (zero disk I/O)";
+  $("kpiP95Latency").textContent = `${hs.p95Ms ?? 0} ms`;
+  $("kpiP99Latency").textContent = `${hs.p99Ms ?? 0} ms`;
   $("kpiAvgLatency").textContent = `${hs.avgDurationMs ?? 0} ms`;
-  $("kpiMaxLatency").textContent = `${hs.maxDurationMs ?? 0} ms`;
+  $("kpiLatencyRow").title = `P50: ${hs.p50Ms ?? 0} ms | P95: ${hs.p95Ms ?? 0} ms | P99: ${hs.p99Ms ?? 0} ms | Avg: ${hs.avgDurationMs ?? 0} ms | Max: ${hs.maxDurationMs ?? 0} ms`;
   $("kpi2xx").textContent = String(hs.requests2xx ?? 0);
   $("kpi4xx").textContent = String(hs.requests4xx ?? 0);
   $("kpi5xx").textContent = String(hs.requests5xx ?? 0);

@@ -11,10 +11,14 @@ import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 
 /**
- * Self-contained bearer-token guard protecting {@code ${traceboard.base-path}/api/**}
- * (excluding {@code /api/auth/login}). Works identically with or without Spring Security.
+ * Self-contained deny-by-default bearer-token guard protecting {@code ${traceboard.base-path}/**}.
+ * <p>
+ * Rejects path-normalization tricks ({@code ..}, {@code //}, {@code ;}, {@code \}, encoded traversal)
+ * and permits ONLY the public UI shell, static {@code /assets/**}, and {@code /api/auth/login}
+ * without a valid Traceboard token. Works identically with or without Spring Security.
  */
 public class TraceboardAuthFilter extends OncePerRequestFilter {
 
@@ -37,14 +41,38 @@ public class TraceboardAuthFilter extends OncePerRequestFilter {
     ) throws ServletException, IOException {
         String basePath = properties.normalizedBasePath();
         String uri = request.getRequestURI();
+        if (uri == null) {
+            filterChain.doFilter(request, response);
+            return;
+        }
         String contextPath = request.getContextPath();
         String rel = (contextPath != null && !contextPath.isEmpty() && uri.startsWith(contextPath))
                 ? uri.substring(contextPath.length())
                 : uri;
 
-        String apiPrefix = basePath + "/api/";
-        String loginPath = basePath + "/api/auth/login";
-        if (!rel.startsWith(apiPrefix) || rel.equals(loginPath) || "OPTIONS".equalsIgnoreCase(request.getMethod())) {
+        String servletPath = request.getServletPath();
+        boolean matchesTraceboard = rel.equals(basePath)
+                || rel.startsWith(basePath + "/")
+                || rel.startsWith(basePath + ";")
+                || (servletPath != null && (servletPath.equals(basePath) || servletPath.startsWith(basePath + "/")));
+
+        if (!matchesTraceboard) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        if (containsSuspiciousPathSequence(rel)) {
+            writeError(response, HttpServletResponse.SC_BAD_REQUEST, "Invalid request path");
+            return;
+        }
+
+        if (rel.startsWith(basePath + "/api/")) {
+            response.setHeader("Cache-Control", "no-store");
+            response.setHeader("Pragma", "no-cache");
+            response.setHeader("X-Content-Type-Options", "nosniff");
+        }
+
+        if (isPublicTraceboardPath(rel, basePath, request.getMethod())) {
             filterChain.doFilter(request, response);
             return;
         }
@@ -52,12 +80,40 @@ public class TraceboardAuthFilter extends OncePerRequestFilter {
         String token = extractToken(request);
         TraceboardTokenService.VerifiedToken verified = tokenService.verifyToken(token);
         if (verified == null) {
-            writeUnauthorized(response, "Unauthorized: valid Traceboard bearer token required");
+            writeError(response, HttpServletResponse.SC_UNAUTHORIZED,
+                    "Unauthorized: valid Traceboard bearer token required");
             return;
         }
 
         request.setAttribute(ATTR_VERIFIED_TOKEN, verified);
         filterChain.doFilter(request, response);
+    }
+
+    static boolean containsSuspiciousPathSequence(String path) {
+        if (path == null) {
+            return true;
+        }
+        String lower = path.toLowerCase(Locale.ENGLISH);
+        return path.contains("..")
+                || path.contains("//")
+                || path.contains(";")
+                || path.contains("\\")
+                || lower.contains("%2e")
+                || lower.contains("%2f")
+                || lower.contains("%5c");
+    }
+
+    static boolean isPublicTraceboardPath(String rel, String basePath, String method) {
+        if ("OPTIONS".equalsIgnoreCase(method)) {
+            return true;
+        }
+        if (rel.equals(basePath) || rel.equals(basePath + "/")) {
+            return true;
+        }
+        if (rel.equals(basePath + "/api/auth/login")) {
+            return true;
+        }
+        return rel.startsWith(basePath + "/assets/");
     }
 
     /**
@@ -80,10 +136,11 @@ public class TraceboardAuthFilter extends OncePerRequestFilter {
         return "";
     }
 
-    private static void writeUnauthorized(HttpServletResponse response, String message) throws IOException {
-        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+    private static void writeError(HttpServletResponse response, int status, String message) throws IOException {
+        response.setStatus(status);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.getWriter().write("{\"status\":401,\"error\":\"" + message + "\"}");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.getWriter().write("{\"status\":" + status + ",\"error\":\"" + message + "\"}");
     }
 }

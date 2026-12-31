@@ -2,6 +2,7 @@ package io.github.iamkhs.traceboard;
 
 import io.github.iamkhs.traceboard.logging.LogEntryParser;
 import io.github.iamkhs.traceboard.logging.LogTailReader;
+import io.github.iamkhs.traceboard.metrics.TraceboardRequestMetrics;
 import io.github.iamkhs.traceboard.security.InMemoryTokenRevocationStore;
 import io.github.iamkhs.traceboard.security.LoginRateLimiter;
 import io.github.iamkhs.traceboard.security.TokenRevocationStore;
@@ -13,6 +14,7 @@ import io.github.iamkhs.traceboard.service.TraceboardHealthService;
 import io.github.iamkhs.traceboard.service.TraceboardLogQueryService;
 import io.github.iamkhs.traceboard.service.TraceboardSummaryService;
 import io.github.iamkhs.traceboard.tracing.TraceboardRequestFilter;
+import io.github.iamkhs.traceboard.tracing.TraceboardTaskDecorator;
 import io.github.iamkhs.traceboard.web.TraceboardController;
 import io.github.iamkhs.traceboard.web.TraceboardExceptionHandler;
 import org.springframework.beans.factory.ObjectProvider;
@@ -71,6 +73,18 @@ public class TraceboardAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean
+    public TraceboardRequestMetrics traceboardRequestMetrics() {
+        return new TraceboardRequestMetrics();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public TraceboardTaskDecorator traceboardTaskDecorator() {
+        return new TraceboardTaskDecorator();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
     public LogTailReader traceboardLogTailReader() {
         return new LogTailReader();
     }
@@ -107,11 +121,11 @@ public class TraceboardAutoConfiguration {
             Environment environment,
             ObjectProvider<DataSource> dataSourceProvider,
             TraceboardArchiveService archiveService,
-            LogEntryParser entryParser,
-            TraceboardHealthService healthService
+            TraceboardHealthService healthService,
+            TraceboardRequestMetrics requestMetrics
     ) {
         return new TraceboardSummaryService(
-                properties, environment, dataSourceProvider, archiveService, entryParser, healthService
+                properties, environment, dataSourceProvider, archiveService, healthService, requestMetrics
         );
     }
 
@@ -129,10 +143,11 @@ public class TraceboardAutoConfiguration {
     @Bean
     public FilterRegistrationBean<TraceboardRequestFilter> traceboardRequestFilterRegistration(
             TraceboardProperties properties,
-            TrustedProxyResolver proxyResolver
+            TrustedProxyResolver proxyResolver,
+            TraceboardRequestMetrics requestMetrics
     ) {
         FilterRegistrationBean<TraceboardRequestFilter> bean = new FilterRegistrationBean<>();
-        bean.setFilter(new TraceboardRequestFilter(properties, proxyResolver));
+        bean.setFilter(new TraceboardRequestFilter(properties, proxyResolver, requestMetrics));
         bean.addUrlPatterns("/*");
         bean.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
         bean.setName("traceboardRequestFilter");
@@ -147,7 +162,7 @@ public class TraceboardAutoConfiguration {
         String base = properties.normalizedBasePath();
         FilterRegistrationBean<TraceboardAuthFilter> bean = new FilterRegistrationBean<>();
         bean.setFilter(new TraceboardAuthFilter(properties, tokenService));
-        bean.addUrlPatterns(base + "/api/*");
+        bean.addUrlPatterns(base, base + "/*");
         bean.setOrder(Ordered.HIGHEST_PRECEDENCE + 20);
         bean.setName("traceboardAuthFilter");
         return bean;

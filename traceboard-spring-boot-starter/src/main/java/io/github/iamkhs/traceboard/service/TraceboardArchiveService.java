@@ -179,7 +179,7 @@ public class TraceboardArchiveService {
         }
     }
 
-    public DownloadableLog readActiveLog(String type) {
+    public Path resolveActiveLogPath(String type) {
         String normalized = type == null ? "app" : type.trim().toLowerCase(Locale.ENGLISH);
         String fileName = switch (normalized) {
             case "app" -> "app.log";
@@ -188,14 +188,20 @@ public class TraceboardArchiveService {
             default -> throw new TraceboardApiException(HttpStatus.BAD_REQUEST,
                     "Invalid log type. Supported values: app, error, json");
         };
-        Path file = baseLogDir().resolve(fileName);
-        if (!Files.exists(file) || !Files.isRegularFile(file)) {
+        Path file = baseLogDir().resolve(fileName).normalize();
+        if (!file.startsWith(baseLogDir()) || !Files.exists(file) || !Files.isRegularFile(file)) {
             throw new TraceboardApiException(HttpStatus.NOT_FOUND, "Log file not found: " + fileName);
         }
+        return file;
+    }
+
+    public DownloadableLog readActiveLog(String type) {
+        Path file = resolveActiveLogPath(type);
         try {
-            return new DownloadableLog(fileName, Files.readAllBytes(file));
+            return new DownloadableLog(file.getFileName().toString(), Files.readAllBytes(file));
         } catch (IOException ex) {
-            throw new TraceboardApiException(HttpStatus.INTERNAL_SERVER_ERROR, "Failed to read log file: " + fileName);
+            throw new TraceboardApiException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Failed to read log file: " + file.getFileName());
         }
     }
 
