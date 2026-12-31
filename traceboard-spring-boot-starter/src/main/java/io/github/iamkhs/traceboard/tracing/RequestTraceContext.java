@@ -11,22 +11,25 @@ import java.util.regex.Pattern;
 
 /**
  * Bounded ThreadLocal per-request latency tracer.
- * Collects SQL counts, DB time, normalized top SQL patterns, and @Service spans
+ * Collects SQL counts, DB time, top slow SQL patterns, and top slow {@code @Service} spans
  * with zero JSON allocation on fast requests.
  */
 public final class RequestTraceContext {
 
     public static final String MDC_TRACE = "trace";
+    public static final int DEFAULT_N_PLUS_ONE_TOTAL_THRESHOLD = 15;
+    public static final int DEFAULT_N_PLUS_ONE_REPEAT_THRESHOLD = 5;
 
     private static final int MAX_UNIQUE_QUERIES = 64;
     private static final int MAX_SPANS = 32;
     private static final int MAX_TOP_ITEMS = 5;
     private static final int MAX_SQL_LENGTH = 220;
-    private static final int N_PLUS_ONE_TOTAL_THRESHOLD = 15;
-    private static final int N_PLUS_ONE_REPEAT_THRESHOLD = 5;
     private static final Pattern WHITESPACE = Pattern.compile("\\s+");
 
     private static final ThreadLocal<RequestTraceContext> HOLDER = new ThreadLocal<>();
+
+    private final int nPlusOneTotalThreshold;
+    private final int nPlusOneRepeatThreshold;
 
     private int sqlCount = 0;
     private long dbTimeNanos = 0L;
@@ -34,11 +37,17 @@ public final class RequestTraceContext {
     private final Map<String, SqlStats> queryStats = new LinkedHashMap<>();
     private final List<SpanStat> spans = new ArrayList<>();
 
-    private RequestTraceContext() {
+    private RequestTraceContext(int nPlusOneTotalThreshold, int nPlusOneRepeatThreshold) {
+        this.nPlusOneTotalThreshold = Math.max(1, nPlusOneTotalThreshold);
+        this.nPlusOneRepeatThreshold = Math.max(2, nPlusOneRepeatThreshold);
     }
 
     public static RequestTraceContext start() {
-        RequestTraceContext ctx = new RequestTraceContext();
+        return start(DEFAULT_N_PLUS_ONE_TOTAL_THRESHOLD, DEFAULT_N_PLUS_ONE_REPEAT_THRESHOLD);
+    }
+
+    public static RequestTraceContext start(int nPlusOneTotalThreshold, int nPlusOneRepeatThreshold) {
+        RequestTraceContext ctx = new RequestTraceContext(nPlusOneTotalThreshold, nPlusOneRepeatThreshold);
         HOLDER.set(ctx);
         return ctx;
     }
@@ -60,7 +69,11 @@ public final class RequestTraceContext {
         SqlStats stats = queryStats.get(normalized);
         if (stats == null) {
             if (queryStats.size() >= MAX_UNIQUE_QUERIES) {
-                return;
+                String victimKey = findLowestImpactQueryKey(safeNanos);
+                if (victimKey == null) {
+                    return;
+                }
+                queryStats.remove(victimKey);
             }
             stats = new SqlStats(normalized);
             queryStats.put(normalized, stats);
@@ -75,12 +88,32 @@ public final class RequestTraceContext {
         }
     }
 
+    /**
+     * Bounded top-K span collection: keeps the slowest {@code MAX_SPANS} spans
+     * instead of dropping slow spans that occur after the first 32 fast spans.
+     */
     public void recordSpan(String name, long elapsedNanos) {
         long durationMs = elapsedNanos / 1_000_000L;
-        if (durationMs < 1L || spans.size() >= MAX_SPANS) {
+        if (durationMs < 1L) {
             return;
         }
-        spans.add(new SpanStat(name != null ? name : "unknown", durationMs));
+        SpanStat candidate = new SpanStat(name != null ? name : "unknown", durationMs);
+        if (spans.size() < MAX_SPANS) {
+            spans.add(candidate);
+            return;
+        }
+        int minIdx = -1;
+        long minMs = durationMs;
+        for (int i = 0; i < spans.size(); i++) {
+            long ms = spans.get(i).ms();
+            if (ms < minMs) {
+                minMs = ms;
+                minIdx = i;
+            }
+        }
+        if (minIdx >= 0) {
+            spans.set(minIdx, candidate);
+        }
     }
 
     public int getSqlCount() {
@@ -92,7 +125,7 @@ public final class RequestTraceContext {
     }
 
     public boolean isNPlusOneSuspected() {
-        return sqlCount >= N_PLUS_ONE_TOTAL_THRESHOLD || maxSingleQueryCount >= N_PLUS_ONE_REPEAT_THRESHOLD;
+        return sqlCount >= nPlusOneTotalThreshold || maxSingleQueryCount >= nPlusOneRepeatThreshold;
     }
 
     public String toJson(long totalMs) {
@@ -141,6 +174,19 @@ public final class RequestTraceContext {
         }
         sb.append("]}");
         return sb.toString();
+    }
+
+    private String findLowestImpactQueryKey(long candidateNanos) {
+        String victim = null;
+        long lowestNanos = candidateNanos;
+        for (Map.Entry<String, SqlStats> entry : queryStats.entrySet()) {
+            SqlStats q = entry.getValue();
+            if (q.count == 1 && q.totalNanos < lowestNanos) {
+                lowestNanos = q.totalNanos;
+                victim = entry.getKey();
+            }
+        }
+        return victim;
     }
 
     private static String normalizeSql(String rawSql) {

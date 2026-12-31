@@ -1,23 +1,16 @@
 package io.github.iamkhs.traceboard.tracing;
 
 import io.github.iamkhs.traceboard.TraceboardProperties;
-import org.aopalliance.intercept.MethodInterceptor;
-import org.springframework.aop.Advisor;
-import org.springframework.aop.support.DefaultPointcutAdvisor;
-import org.springframework.aop.support.annotation.AnnotationMatchingPointcut;
 import org.springframework.beans.BeansException;
-import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
-import org.springframework.boot.autoconfigure.AutoConfigurationPackages;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Role;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
-import org.springframework.stereotype.Service;
 
 import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
@@ -27,17 +20,17 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.List;
 import java.util.Set;
 
 /**
- * Zero-overhead JDBC and {@code @Service} span instrumentation auto-configuration.
- * When no request trace is active, overhead is a single ThreadLocal null check.
+ * Isolated JDBC SQL tracing auto-configuration.
+ * Only loads when both {@link DataSource} and Spring JDBC's {@link DelegatingDataSource} are on the classpath.
  */
 @AutoConfiguration
 @EnableConfigurationProperties(TraceboardProperties.class)
+@ConditionalOnClass({DataSource.class, DelegatingDataSource.class})
 @ConditionalOnProperty(prefix = "traceboard", name = "enabled", havingValue = "true", matchIfMissing = true)
-public class TraceboardTracingAutoConfiguration {
+public class TraceboardJdbcTracingAutoConfiguration {
 
     private static final Set<String> EXECUTE_METHODS = Set.of(
             "execute", "executeQuery", "executeUpdate",
@@ -46,7 +39,6 @@ public class TraceboardTracingAutoConfiguration {
 
     @Bean
     @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
-    @ConditionalOnClass({DataSource.class, DelegatingDataSource.class})
     public static BeanPostProcessor traceboardDataSourcePostProcessor() {
         return new BeanPostProcessor() {
             @Override
@@ -57,56 +49,6 @@ public class TraceboardTracingAutoConfiguration {
                 return bean;
             }
         };
-    }
-
-    @Bean
-    @Role(BeanDefinition.ROLE_INFRASTRUCTURE)
-    @ConditionalOnClass({Advisor.class, MethodInterceptor.class, DefaultPointcutAdvisor.class})
-    public static Advisor traceboardServiceSpanAdvisor(
-            BeanFactory beanFactory,
-            TraceboardProperties properties
-    ) {
-        List<String> configured = properties.getTracePackages();
-        List<String> packages = (configured != null && !configured.isEmpty())
-                ? configured
-                : (AutoConfigurationPackages.has(beanFactory)
-                        ? AutoConfigurationPackages.get(beanFactory)
-                        : List.of());
-
-        AnnotationMatchingPointcut pointcut = new AnnotationMatchingPointcut(Service.class, true);
-        MethodInterceptor interceptor = invocation -> {
-            RequestTraceContext ctx = RequestTraceContext.current();
-            if (ctx == null) {
-                return invocation.proceed();
-            }
-            Object target = invocation.getThis();
-            if (target == null || !matchesPackage(target.getClass().getName(), packages)) {
-                return invocation.proceed();
-            }
-            long startNanos = System.nanoTime();
-            try {
-                return invocation.proceed();
-            } finally {
-                ctx.recordSpan(target.getClass().getSimpleName() + "." + invocation.getMethod().getName(),
-                        System.nanoTime() - startNanos);
-            }
-        };
-        return new DefaultPointcutAdvisor(pointcut, interceptor);
-    }
-
-    private static boolean matchesPackage(String className, List<String> packages) {
-        if (className.startsWith("io.github.iamkhs.traceboard.")) {
-            return false;
-        }
-        if (packages.isEmpty()) {
-            return true;
-        }
-        for (String pkg : packages) {
-            if (pkg != null && !pkg.isBlank() && className.startsWith(pkg.trim())) {
-                return true;
-            }
-        }
-        return false;
     }
 
     public static final class TracingDataSource extends DelegatingDataSource {

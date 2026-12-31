@@ -2,6 +2,9 @@ package io.github.iamkhs.traceboard.security;
 
 import io.github.iamkhs.traceboard.TraceboardProperties;
 import io.github.iamkhs.traceboard.json.SimpleJson;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.core.env.Environment;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -11,59 +14,103 @@ import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Instant;
 import java.util.Base64;
-import java.util.Deque;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedDeque;
 
 /**
- * Self-contained HMAC-SHA256 token signer/verifier with server-side {@code jti} revocation
- * and per-IP brute-force rate limiting. Zero dependency on host JWT encoders or user tables.
+ * Self-contained HMAC-SHA256 token signer/verifier with pluggable {@code jti} revocation
+ * and bounded per-IP brute-force rate limiting. Zero dependency on host JWT encoders or user tables.
  */
 public class TraceboardTokenService {
 
+    public static final int MIN_SECRET_BYTES = 32;
+
+    private static final Logger log = LoggerFactory.getLogger(TraceboardTokenService.class);
     private static final String HMAC_ALG = "HmacSHA256";
-    private static final int MAX_FAILED_ATTEMPTS = 5;
-    private static final long FAILURE_WINDOW_MS = 5 * 60 * 1000L;
 
     private final TraceboardProperties properties;
     private final byte[] signingKey;
-    private final Map<String, Long> revokedTokens = new ConcurrentHashMap<>();
-    private final Map<String, Deque<Long>> failedAttemptsByIp = new ConcurrentHashMap<>();
+    private final TokenRevocationStore revocationStore;
+    private final LoginRateLimiter rateLimiter;
 
     public TraceboardTokenService(TraceboardProperties properties) {
+        this(properties, new InMemoryTokenRevocationStore(),
+                new LoginRateLimiter(properties.getSecurity().getRateLimit()), null);
+    }
+
+    public TraceboardTokenService(
+            TraceboardProperties properties,
+            TokenRevocationStore revocationStore,
+            LoginRateLimiter rateLimiter,
+            Environment environment
+    ) {
         this.properties = properties;
+        this.revocationStore = revocationStore != null ? revocationStore : new InMemoryTokenRevocationStore();
+        this.rateLimiter = rateLimiter != null
+                ? rateLimiter
+                : new LoginRateLimiter(properties.getSecurity().getRateLimit());
+
+        validateCredentials(properties, environment);
+
         String configuredSecret = properties.getAuth().getSecret();
         if (configuredSecret != null && !configuredSecret.isBlank()) {
-            this.signingKey = configuredSecret.getBytes(StandardCharsets.UTF_8);
+            byte[] keyBytes = configuredSecret.getBytes(StandardCharsets.UTF_8);
+            if (keyBytes.length < MIN_SECRET_BYTES) {
+                throw new IllegalArgumentException(
+                        "traceboard.auth.secret must be at least " + MIN_SECRET_BYTES
+                                + " UTF-8 bytes long (got " + keyBytes.length + " bytes).");
+            }
+            this.signingKey = keyBytes;
         } else {
-            byte[] random = new byte[32];
+            byte[] random = new byte[MIN_SECRET_BYTES];
             new SecureRandom().nextBytes(random);
             this.signingKey = random;
         }
     }
 
-    public boolean isRateLimited(String clientIp) {
-        String key = normalizeIp(clientIp);
-        Deque<Long> deque = failedAttemptsByIp.get(key);
-        if (deque == null) {
+    private static void validateCredentials(TraceboardProperties properties, Environment environment) {
+        String configuredPassword = properties.getAuth().getPassword();
+        if (!TraceboardProperties.DEFAULT_PASSWORD.equals(configuredPassword)) {
+            return;
+        }
+        boolean prodProfileActive = isProductionProfile(environment);
+        if (prodProfileActive && !properties.getAuth().isAllowDefaultCredentials()) {
+            throw new IllegalStateException(
+                    "Traceboard is configured with the default password ('change-me-in-prod') while a production profile is active. "
+                            + "Set traceboard.auth.password (or TRACEBOARD_AUTH_PASSWORD) to a strong password/BCrypt hash, "
+                            + "or explicitly set traceboard.auth.allow-default-credentials=true to override.");
+        }
+        log.warn("Traceboard is using the default password ('change-me-in-prod'). "
+                + "Configure traceboard.auth.password before deploying to shared or production environments.");
+    }
+
+    private static boolean isProductionProfile(Environment environment) {
+        if (environment == null) {
             return false;
         }
-        pruneOldAttempts(deque, System.currentTimeMillis());
-        return deque.size() >= MAX_FAILED_ATTEMPTS;
+        for (String profile : environment.getActiveProfiles()) {
+            if (profile == null) {
+                continue;
+            }
+            String lower = profile.trim().toLowerCase(Locale.ENGLISH);
+            if ("prod".equals(lower) || "production".equals(lower)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public boolean isRateLimited(String clientIp) {
+        return rateLimiter.isRateLimited(clientIp);
     }
 
     public void recordLoginFailure(String clientIp) {
-        String key = normalizeIp(clientIp);
-        long now = System.currentTimeMillis();
-        Deque<Long> deque = failedAttemptsByIp.computeIfAbsent(key, k -> new ConcurrentLinkedDeque<>());
-        pruneOldAttempts(deque, now);
-        deque.addLast(now);
+        rateLimiter.recordFailure(clientIp);
     }
 
     public void clearLoginFailures(String clientIp) {
-        failedAttemptsByIp.remove(normalizeIp(clientIp));
+        rateLimiter.clear(clientIp);
     }
 
     public boolean verifyCredentials(String username, String password) {
@@ -141,7 +188,7 @@ public class TraceboardTokenService {
             return null;
         }
         String jti = claims.get("jti") instanceof String s ? s : "";
-        if (jti.isEmpty() || isRevoked(jti, nowSec)) {
+        if (jti.isEmpty() || revocationStore.isRevoked(jti)) {
             return null;
         }
         String username = claims.get("username") instanceof String s ? s : String.valueOf(claims.getOrDefault("sub", "ops"));
@@ -151,25 +198,8 @@ public class TraceboardTokenService {
     public void revoke(String token) {
         VerifiedToken verified = verifyToken(token);
         if (verified != null) {
-            pruneRevoked(Instant.now().getEpochSecond());
-            revokedTokens.put(verified.jti(), verified.expiresAt().getEpochSecond());
+            revocationStore.revoke(verified.jti(), verified.expiresAt());
         }
-    }
-
-    private boolean isRevoked(String jti, long nowSec) {
-        Long exp = revokedTokens.get(jti);
-        if (exp == null) {
-            return false;
-        }
-        if (exp <= nowSec) {
-            revokedTokens.remove(jti);
-            return false;
-        }
-        return true;
-    }
-
-    private void pruneRevoked(long nowSec) {
-        revokedTokens.entrySet().removeIf(e -> e.getValue() <= nowSec);
     }
 
     private boolean matchesPassword(String configured, String supplied) {
@@ -214,21 +244,6 @@ public class TraceboardTokenService {
                 a.getBytes(StandardCharsets.UTF_8),
                 b.getBytes(StandardCharsets.UTF_8)
         );
-    }
-
-    private static String normalizeIp(String ip) {
-        return (ip == null || ip.isBlank()) ? "unknown" : ip.trim();
-    }
-
-    private static void pruneOldAttempts(Deque<Long> deque, long nowMs) {
-        while (!deque.isEmpty()) {
-            Long first = deque.peekFirst();
-            if (first == null || nowMs - first > FAILURE_WINDOW_MS) {
-                deque.pollFirst();
-            } else {
-                break;
-            }
-        }
     }
 
     public record IssuedToken(String token, Instant expiresAt) {

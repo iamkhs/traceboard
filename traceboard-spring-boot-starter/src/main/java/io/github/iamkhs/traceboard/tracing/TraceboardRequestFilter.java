@@ -1,6 +1,7 @@
 package io.github.iamkhs.traceboard.tracing;
 
 import io.github.iamkhs.traceboard.TraceboardProperties;
+import io.github.iamkhs.traceboard.security.TrustedProxyResolver;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -31,9 +32,17 @@ public class TraceboardRequestFilter extends OncePerRequestFilter {
     private static final Pattern SAFE_CHARS = Pattern.compile("[^A-Za-z0-9._-]");
 
     private final TraceboardProperties properties;
+    private final TrustedProxyResolver proxyResolver;
 
     public TraceboardRequestFilter(TraceboardProperties properties) {
+        this(properties, new TrustedProxyResolver(properties.getSecurity().getTrustedProxies()));
+    }
+
+    public TraceboardRequestFilter(TraceboardProperties properties, TrustedProxyResolver proxyResolver) {
         this.properties = properties;
+        this.proxyResolver = proxyResolver != null
+                ? proxyResolver
+                : new TrustedProxyResolver(properties.getSecurity().getTrustedProxies());
     }
 
     @Override
@@ -49,7 +58,7 @@ public class TraceboardRequestFilter extends OncePerRequestFilter {
         String previousUser = MDC.get(MDC_USER);
 
         MDC.put(MDC_REQUEST_ID, requestId);
-        MDC.put(MDC_CLIENT_IP, resolveClientIp(request));
+        MDC.put(MDC_CLIENT_IP, proxyResolver.resolveClientIp(request));
         String tenant = request.getHeader("X-Tenant-Id");
         if (tenant != null && !tenant.isBlank() && previousTenant == null) {
             MDC.put(MDC_TENANT, tenant.trim());
@@ -59,7 +68,11 @@ public class TraceboardRequestFilter extends OncePerRequestFilter {
         String uri = request.getRequestURI();
         String basePath = properties.normalizedBasePath();
         boolean quiet = isQuietProbe(uri, request.getContextPath(), basePath);
-        RequestTraceContext traceCtx = quiet ? null : RequestTraceContext.start();
+        TraceboardProperties.Tracing tracingCfg = properties.getTracing();
+        RequestTraceContext traceCtx = quiet ? null : RequestTraceContext.start(
+                tracingCfg.getNPlusOneTotalThreshold(),
+                tracingCfg.getNPlusOneRepeatThreshold()
+        );
 
         long startNanos = System.nanoTime();
         try {
@@ -106,33 +119,6 @@ public class TraceboardRequestFilter extends OncePerRequestFilter {
         } else {
             MDC.put(key, previous);
         }
-    }
-
-    public static String resolveClientIp(HttpServletRequest request) {
-        if (request == null) {
-            return "-";
-        }
-        String forwarded = request.getHeader("X-Forwarded-For");
-        String raw = null;
-        if (forwarded != null && !forwarded.isBlank()) {
-            raw = forwarded.split(",")[0].trim();
-        }
-        if (raw == null || raw.isBlank()) {
-            String realIp = request.getHeader("X-Real-IP");
-            if (realIp != null && !realIp.isBlank()) {
-                raw = realIp.trim();
-            }
-        }
-        if (raw == null || raw.isBlank()) {
-            raw = request.getRemoteAddr();
-        }
-        if (raw == null || raw.isBlank()) {
-            return "-";
-        }
-        if ("0:0:0:0:0:0:0:1".equals(raw) || "::1".equals(raw)) {
-            return "127.0.0.1";
-        }
-        return raw;
     }
 
     public static boolean isQuietProbe(String uri, String contextPath, String basePath) {

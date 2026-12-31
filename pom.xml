@@ -10,7 +10,7 @@
     <packaging>pom</packaging>
 
     <name>Traceboard</name>
-    <description>Zero-overhead, plug-and-play developer log, health, and SQL latency monitor for Spring Boot 3.4+ and 4.x</description>
+    <description>Low-overhead, plug-and-play developer log, health, and SQL latency monitor for Spring Boot 3.4+ and 4.x</description>
     <url>https://github.com/iamkhs/traceboard</url>
 
     <licenses>

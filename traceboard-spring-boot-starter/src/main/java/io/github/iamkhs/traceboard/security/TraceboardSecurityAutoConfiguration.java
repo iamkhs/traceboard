@@ -2,6 +2,7 @@ package io.github.iamkhs.traceboard.security;
 
 import io.github.iamkhs.traceboard.TraceboardProperties;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
@@ -19,7 +20,10 @@ import org.springframework.security.web.SecurityFilterChain;
  * {@code ${traceboard.base-path}/**} so Traceboard never conflicts with host app security rules.
  * Actual token authentication on {@code /api/**} is enforced by {@link TraceboardAuthFilter}.
  */
-@AutoConfiguration
+@AutoConfiguration(afterName = {
+        "org.springframework.boot.autoconfigure.security.servlet.SecurityAutoConfiguration",
+        "org.springframework.boot.security.autoconfigure.SecurityAutoConfiguration"
+})
 @EnableConfigurationProperties(TraceboardProperties.class)
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @ConditionalOnClass(SecurityFilterChain.class)
@@ -28,6 +32,7 @@ public class TraceboardSecurityAutoConfiguration {
 
     @Bean
     @Order(Ordered.HIGHEST_PRECEDENCE)
+    @ConditionalOnBean(HttpSecurity.class)
     public SecurityFilterChain traceboardSecurityFilterChain(HttpSecurity http, TraceboardProperties properties) throws Exception {
         String base = properties.normalizedBasePath();
         return http

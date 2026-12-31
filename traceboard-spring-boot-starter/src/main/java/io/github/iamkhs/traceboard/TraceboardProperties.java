@@ -11,6 +11,8 @@ import java.util.List;
 @ConfigurationProperties(prefix = "traceboard")
 public class TraceboardProperties {
 
+    public static final String DEFAULT_PASSWORD = "change-me-in-prod";
+
     private boolean enabled = true;
     private String basePath = "/traceboard";
     private String appName = "";
@@ -19,6 +21,8 @@ public class TraceboardProperties {
     private long slowThresholdMs = 500L;
     private List<String> tracePackages = new ArrayList<>();
     private Auth auth = new Auth();
+    private Security security = new Security();
+    private Tracing tracing = new Tracing();
 
     public boolean isEnabled() {
         return enabled;
@@ -98,11 +102,28 @@ public class TraceboardProperties {
         this.auth = auth != null ? auth : new Auth();
     }
 
+    public Security getSecurity() {
+        return security;
+    }
+
+    public void setSecurity(Security security) {
+        this.security = security != null ? security : new Security();
+    }
+
+    public Tracing getTracing() {
+        return tracing;
+    }
+
+    public void setTracing(Tracing tracing) {
+        this.tracing = tracing != null ? tracing : new Tracing();
+    }
+
     public static class Auth {
         private String username = "traceboard";
-        private String password = "change-me-in-prod";
+        private String password = DEFAULT_PASSWORD;
         private long tokenTtlMinutes = 480L;
         private String secret = "";
+        private boolean allowDefaultCredentials = false;
 
         public String getUsername() {
             return username;
@@ -134,6 +155,86 @@ public class TraceboardProperties {
 
         public void setSecret(String secret) {
             this.secret = secret;
+        }
+
+        public boolean isAllowDefaultCredentials() {
+            return allowDefaultCredentials;
+        }
+
+        public void setAllowDefaultCredentials(boolean allowDefaultCredentials) {
+            this.allowDefaultCredentials = allowDefaultCredentials;
+        }
+    }
+
+    public static class Security {
+        private List<String> trustedProxies = new ArrayList<>();
+        private RateLimit rateLimit = new RateLimit();
+
+        public List<String> getTrustedProxies() {
+            return trustedProxies;
+        }
+
+        public void setTrustedProxies(List<String> trustedProxies) {
+            this.trustedProxies = trustedProxies != null ? trustedProxies : new ArrayList<>();
+        }
+
+        public RateLimit getRateLimit() {
+            return rateLimit;
+        }
+
+        public void setRateLimit(RateLimit rateLimit) {
+            this.rateLimit = rateLimit != null ? rateLimit : new RateLimit();
+        }
+    }
+
+    public static class RateLimit {
+        private int maxAttempts = 5;
+        private long windowSeconds = 300L;
+        private int maxTrackedClients = 10_000;
+
+        public int getMaxAttempts() {
+            return maxAttempts;
+        }
+
+        public void setMaxAttempts(int maxAttempts) {
+            this.maxAttempts = maxAttempts;
+        }
+
+        public long getWindowSeconds() {
+            return windowSeconds;
+        }
+
+        public void setWindowSeconds(long windowSeconds) {
+            this.windowSeconds = windowSeconds;
+        }
+
+        public int getMaxTrackedClients() {
+            return maxTrackedClients;
+        }
+
+        public void setMaxTrackedClients(int maxTrackedClients) {
+            this.maxTrackedClients = maxTrackedClients;
+        }
+    }
+
+    public static class Tracing {
+        private int nPlusOneTotalThreshold = 15;
+        private int nPlusOneRepeatThreshold = 5;
+
+        public int getNPlusOneTotalThreshold() {
+            return nPlusOneTotalThreshold;
+        }
+
+        public void setNPlusOneTotalThreshold(int nPlusOneTotalThreshold) {
+            this.nPlusOneTotalThreshold = nPlusOneTotalThreshold;
+        }
+
+        public int getNPlusOneRepeatThreshold() {
+            return nPlusOneRepeatThreshold;
+        }
+
+        public void setNPlusOneRepeatThreshold(int nPlusOneRepeatThreshold) {
+            this.nPlusOneRepeatThreshold = nPlusOneRepeatThreshold;
         }
     }
 }

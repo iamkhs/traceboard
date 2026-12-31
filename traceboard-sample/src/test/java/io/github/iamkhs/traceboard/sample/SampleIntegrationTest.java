@@ -46,10 +46,32 @@ class SampleIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(content().string(containsString("Traceboard")))
                 .andExpect(content().string(containsString("id=\"aroundTimeBtn\"")))
+                .andExpect(content().string(containsString("/traceboard/assets/css/traceboard.css")))
+                .andExpect(content().string(containsString("/traceboard/assets/js/app.js")))
                 .andReturn()
                 .getResponse()
                 .getContentAsString(StandardCharsets.UTF_8);
         assertFalse(html.chars().anyMatch(ch -> ch > 0x7F), "UI HTML must be pure 7-bit ASCII");
+
+        // Modular static assets are served publicly and pure 7-bit ASCII; unknown assets 404
+        for (String assetPath : new String[]{
+                "/traceboard/assets/css/traceboard.css",
+                "/traceboard/assets/js/app.js",
+                "/traceboard/assets/js/api.js",
+                "/traceboard/assets/js/format.js",
+                "/traceboard/assets/js/summary.js",
+                "/traceboard/assets/js/logs.js",
+                "/traceboard/assets/js/archives.js"
+        }) {
+            String asset = mockMvc.perform(get(assetPath))
+                    .andExpect(status().isOk())
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsString(StandardCharsets.UTF_8);
+            assertFalse(asset.chars().anyMatch(ch -> ch > 0x7F), "Asset must be pure 7-bit ASCII: " + assetPath);
+        }
+        mockMvc.perform(get("/traceboard/assets/js/nonexistent.js"))
+                .andExpect(status().isNotFound());
 
         // 2. API requires token
         mockMvc.perform(get("/traceboard/api/summary"))
